@@ -1,0 +1,14 @@
+{
+  "$schema":"./node_modules/wrangler/config-schema.json",
+  "name":"telegram-payload-bot",
+  "account_id":"5d7c4c12dc64e3ef64938534fdf4233b",
+  "main":"src/index.mjs",
+  "compatibility_date":"2026-08-01",
+  "workers_dev":true,
+  "preview_urls":false,
+  "vars":{"PUBLIC_URL":"https://telegram-payload-bot.nothingsvn-payload.workers.dev"},
+  "durable_objects":{"bindings":[{"name":"BOT_STATE","class_name":"BotState"}]},
+  "migrations":[{"tag":"v1","new_sqlite_classes":["BotState"]}],
+  "observability":{"enabled":true},
+  "secrets":{"required":["BOTS_CONFIG","PAYLOAD_CREDENTIALS"]}
+}

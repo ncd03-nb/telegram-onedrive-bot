@@ -23,10 +23,10 @@ def main():
     parser.add_argument('action',choices=['configure-docker','set-webhook','status','probe','prepare','activate','audit'])
     parser.add_argument('--repo',type=Path,default=Path.cwd())
     parser.add_argument('--bot',choices=['onedrive','payload'],required=True)
-    parser.add_argument('--hub',default='https://telegram-bot-failover.der-templates.workers.dev')
+    parser.add_argument('--hub',default=None)
     parser.add_argument('--text',default='/status')
     args=parser.parse_args();root=args.repo.resolve();env=read_env(root/'.env');token=env['TELEGRAM_BOT_TOKEN']
-    origin=args.hub.rstrip('/');host_headers={'Authorization':'Bearer '+key(token,'bot-failover-host-v1')}
+    origin=(args.hub or env.get('HUB_URL') or ('https://telegram-payload-bot.nothingsvn-payload.workers.dev' if args.bot=='payload' else 'https://telegram-bot-failover.der-templates.workers.dev')).rstrip('/');host_headers={'Authorization':'Bearer '+key(token,'bot-failover-host-v1')}
     if args.action=='configure-docker':
         values={'HUB_URL':origin,'HUB_BOT_ID':args.bot,'HUB_ROLE':'docker'}
         if args.bot=='onedrive':values.update(BOT_MODE='hub',TRANSFER_BACKEND='actions')

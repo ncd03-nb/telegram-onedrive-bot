@@ -24,10 +24,13 @@ def main():
         'graph_base':remote['tenant_url'].rstrip('/')+'/v2.0' if remote.get('tenant_url') else 'https://graph.microsoft.com/v1.0'}
     payload_values={'token':payload['TELEGRAM_BOT_TOKEN'],'github':payload['ACTIONS_DISPATCH_TOKEN'],'repo':payload['ACTIONS_REPO']}
     values=json.loads((root/'config/failover-secrets.json').read_text())
-    values.update(ONEDRIVE_CREDENTIALS=json.dumps(onedrive,separators=(',',':')),PAYLOAD_CREDENTIALS=json.dumps(payload_values,separators=(',',':')))
-    if any(len(value.encode())>5000 for value in values.values()):raise SystemExit('Worker secret exceeds reviewed size limit.')
+    config=json.loads(values['BOTS_CONFIG'])
+    values={'BOTS_CONFIG':json.dumps({'onedrive':config['onedrive']}), 'ONEDRIVE_CREDENTIALS':json.dumps(onedrive,separators=(',',':'))}
+    payload_secrets={'BOTS_CONFIG':json.dumps({'payload':config['payload']}), 'PAYLOAD_CREDENTIALS':json.dumps(payload_values,separators=(',',':'))}
+    if any(len(value.encode())>5000 for value in (*values.values(),*payload_secrets.values())):raise SystemExit('Worker secret exceeds reviewed size limit.')
     (root/'config/cloudflare-controller-secrets.json').write_text(json.dumps(values),encoding='utf-8')
-    print('Prepared private Cloudflare credentials for both controllers; no Google write token is copied to the Worker.')
+    (root/'config/cloudflare-payload-secrets.json').write_text(json.dumps(payload_secrets),encoding='utf-8')
+    print('Prepared separate copy/payload Cloudflare credentials; no Google write token is copied to either Worker.')
 
 
 if __name__=='__main__':main()

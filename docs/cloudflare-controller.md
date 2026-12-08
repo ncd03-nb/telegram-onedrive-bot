@@ -1,6 +1,13 @@
 # Cloudflare controllers and Actions workers
 
-Both Telegram controllers run on the `telegram-bot-failover` Cloudflare Worker, with one SQLite Durable Object per bot. Docker and Render controller leases are rejected after each bot is activated. Telegram's webhook URL stays unchanged.
+The copy and payload controllers run in separate Cloudflare accounts, each with its own SQLite Durable Object. Docker and Render controller leases remain retired.
+
+| Controller | Origin | Deployment config |
+| --- | --- | --- |
+| Copy | `https://telegram-bot-failover.der-templates.workers.dev` | `cloudflare-failover/wrangler.jsonc` |
+| Payload | `https://telegram-payload-bot.nothingsvn-payload.workers.dev` | `cloudflare-failover/wrangler.payload.jsonc` |
+
+Deploy with credentials for the account pinned in the selected config. Copy uses only the `onedrive` entry in `BOTS_CONFIG` and `ONEDRIVE_CREDENTIALS`; payload uses only `payload` and `PAYLOAD_CREDENTIALS`. The payload repository's `HUB_URL` Actions variable points to its own origin. The copy host forwards completion callbacks from older payload runs to the new host; it does not open or process the retired payload Durable Object. Existing copy Index Links retain their origin.
 
 Cloudflare handles commands, ownership checks, job state, Actions dispatch and reconciliation, output links and OneDrive's guarded 12-hour deletion. Payload metadata scans use `scan.yml`; extraction uses `extract.yml`. Copying to OneDrive uses `copy.yml`. File bytes and image decompression run on GitHub-hosted runners.
 
@@ -12,8 +19,10 @@ The repositories may be public. Job inputs and result artifacts use AES-256-GCM 
 
 ## Migration
 
+The steps below describe the original Docker-to-Cloudflare import. Do not repeat them on an initialized production object. For an account move, temporarily enable the migration secret on both hosts, freeze the source through authenticated `/api/<bot>/migration`, export its complete `meta/events/cloud_jobs/cloud_scans` snapshot, import into an empty target, and compare the exported snapshots before resuming. Migration calls require both the normal host bearer key and `X-Storage-Token: Bearer <migration secret>`. Failed imports roll back; initialized targets reject replacement. Switch Telegram without dropping pending updates and change Actions `HUB_URL`, then resume the target and remove migration secrets. Keep the old object frozen as a recovery backup.
+
 1. Back up each live database through its Docker container. Prepare Worker credentials using `python scripts/prepare_cloudflare.py --payload <payload repo>`; never commit the resulting private file.
-2. Deploy the Worker with `wrangler deploy --secrets-file ../config/cloudflare-controller-secrets.json`. Existing controllers continue until staged.
+2. Deploy copy with `wrangler deploy --secrets-file ../config/cloudflare-controller-secrets.json`, and payload with `wrangler deploy --config wrangler.payload.jsonc --secrets-file ../config/cloudflare-payload-secrets.json`, each authenticated to the pinned account. Existing controllers continue until staged.
 3. Call `python scripts/failover_control.py prepare --bot <onedrive|payload>` to block replacement legacy leases. Stop each existing Docker controller, which saves its final snapshot and releases its lease.
 4. Call `python scripts/failover_control.py activate --bot <bot> [--repo <payload repo>]`. Import jobs, scans and output links without changing OneDrive expiry or original deletion eTag. Compare authenticated `audit` with the local pre-migration backup.
 5. Set the OneDrive repo variable `DOWNLOAD_BASE_URL` to the Worker origin. New links use `/0:/<capability>/<filename>`. `/link` refreshes the direct link and returns the Cloudflare Index Link.

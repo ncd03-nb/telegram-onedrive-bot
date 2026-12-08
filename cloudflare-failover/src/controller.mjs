@@ -10,7 +10,7 @@ export class Controller {
  mode(){return this.p.state().controller||'legacy';}
  bot(){return this.p.state().bot;}
  config(){return credential(this.env,this.bot());}
- origin(){return 'https://telegram-bot-failover.der-templates.workers.dev';}
+ origin(){return this.env.PUBLIC_URL||'https://telegram-bot-failover.der-templates.workers.dev';}
  get(jid,owner){const row=[...this.sql.exec('SELECT json FROM cloud_jobs WHERE id=?',jid)][0];if(!row)return;const j=JSON.parse(row.json);return owner===undefined||j.owner===owner?j:undefined;}
  jobs(query='',values=[]){return [...this.sql.exec('SELECT json FROM cloud_jobs '+query,...values)].map(r=>JSON.parse(r.json));}
  save(j){this.sql.exec('INSERT INTO cloud_jobs VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,state=excluded.state,created=excluded.created,json=excluded.json',j.id,j.update_id??null,j.owner,j.state,j.created||now(),JSON.stringify(j));}
@@ -32,6 +32,7 @@ export class Controller {
   await this.schedule();this.ctx.waitUntil(this.process());return this.summary();
  }
  async schedule(delay=0){
+  if(this.p.state().frozen){await this.ctx.storage.deleteAlarm();return;}
   if(this.mode()!=='cloudflare')return;
   const jobs=this.jobs();const times=[];
   if(this.p.pending().length)times.push(Date.now()+Math.max(1000,delay*1000));
@@ -44,7 +45,7 @@ export class Controller {
   if(next!==null&&(!current||next<current||current<=Date.now()))await this.ctx.storage.setAlarm(next);
   else if(next===null&&current)await this.ctx.storage.deleteAlarm();
  }
- process(){if(this.processing)return this.processing;this.processing=this._process().finally(()=>{this.processing=null;});return this.processing;}
+ process(){if(this.p.state().frozen)return Promise.resolve();if(this.processing)return this.processing;this.processing=this._process().finally(()=>{this.processing=null;});return this.processing;}
  async _process(){
   if(this.mode()!=='cloudflare')return;let retry=0;
   if(this.p.state().command_retry>now()){await this.schedule(this.p.state().command_retry-now());return;}

@@ -3,6 +3,7 @@ import {grant,freshState,LEASE_MS,authorized} from './lease.mjs';
 import {Controller} from './controller.mjs';
 import {BotError} from './services.mjs';
 import {publicPage} from './public-pages.mjs';
+import {exportState,importState} from './migration.mjs';
 
 const reply=(obj,status=200)=>Response.json(obj,{status,headers:{'Cache-Control':'no-store'}});
 function bots(env){return JSON.parse(env.BOTS_CONFIG);}
@@ -28,26 +29,35 @@ function accepts(update,config){
 export default {
   async fetch(request,env){
     const url=new URL(request.url);
+    // Preserve callbacks from Actions runs started before the account move.
+    // The destination Worker verifies the existing bot HMAC itself.
+    if(request.method==='POST'&&url.pathname==='/api/payload/result'&&env.LEGACY_PAYLOAD_ORIGIN&&!bots(env).payload){
+      const target=new URL(env.LEGACY_PAYLOAD_ORIGIN);
+      if(target.protocol!=='https:'||!target.hostname.endsWith('.workers.dev')||target.username||target.password||target.port||target.pathname!=='/'||target.search||target.hash)return reply({error:'invalid destination'},503);
+      return fetch(new Request(target.origin+url.pathname,request),{redirect:'manual'});
+    }
     if(request.method==='GET'){const page=publicPage(url.pathname);if(page)return page;}
     if(request.method==='GET'&&url.pathname==='/health'){
-      const states=await Promise.all(['onedrive','payload'].map(async bot=>{const response=await env.BOT_STATE.get(env.BOT_STATE.idFromName(bot)).fetch(new Request('https://state/status',{method:'POST',headers:{'Content-Type':'application/json','X-Bot':bot},body:'{}'}));const obj=await response.json();return [bot,obj.leader||'waiting'];}));
+      const states=await Promise.all(Object.keys(bots(env)).map(async bot=>{const response=await env.BOT_STATE.get(env.BOT_STATE.idFromName(bot)).fetch(new Request('https://state/status',{method:'POST',headers:{'Content-Type':'application/json','X-Bot':bot},body:'{}'}));const obj=await response.json();return [bot,obj.frozen?'paused':obj.leader||'waiting'];}));
       return reply({ok:true,service:'telegram-cloud-controller',controllers:Object.fromEntries(states)});
     }
     const download=/^\/0:\/([^/]+)\/([^/]+)$/.exec(url.pathname);
-    if(download&&request.method==='GET')return env.BOT_STATE.get(env.BOT_STATE.idFromName('onedrive')).fetch(new Request('https://state/index',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json','X-Bot':'onedrive'},body:JSON.stringify({capability:download[1],name:decodeURIComponent(download[2])})}));
-    const match=/^\/(telegram|api)\/(onedrive|payload)(?:\/(tick|save|release|result|status|prepare|activate|audit))?$/.exec(url.pathname);
+    if(download&&request.method==='GET'&&bots(env).onedrive)return env.BOT_STATE.get(env.BOT_STATE.idFromName('onedrive')).fetch(new Request('https://state/index',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json','X-Bot':'onedrive'},body:JSON.stringify({capability:download[1],name:decodeURIComponent(download[2])})}));
+    const match=/^\/(telegram|api)\/(onedrive|payload)(?:\/(tick|save|release|result|status|prepare|activate|audit|migration))?$/.exec(url.pathname);
     if(!match)return reply({error:'not found'},404);
     const [,route,bot,action]=match,config=bots(env)[bot];
     if(!config)return reply({error:'not found'},404);
     if(route==='telegram'){
       if(request.method!=='POST'||request.headers.get('X-Telegram-Bot-Api-Secret-Token')!==config.webhook_key)return reply({error:'unauthorized'},403);
     }else if(!authorized(request.headers.get('Authorization'),config.host_key))return reply({error:'unauthorized'},403);
-    if(Number(request.headers.get('Content-Length')||0)>1000000)return reply({error:'too large'},413);
+    if(action==='migration'&&(!env.STORAGE_MIGRATION_TOKEN||!authorized(request.headers.get('X-Storage-Token'),env.STORAGE_MIGRATION_TOKEN)))return reply({error:'unauthorized'},403);
+    const limit=action==='migration'?10*1024*1024:1000000;
+    if(Number(request.headers.get('Content-Length')||0)>limit)return reply({error:'too large'},413);
     let body={};
     if(request.method!=='GET'){
       const reader=request.body?.getReader();if(!reader)return reply({error:'invalid body'},400);
       const chunks=[];let size=0;
-      while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>1000000){await reader.cancel();return reply({error:'too large'},413);}chunks.push(value);}
+      while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>limit){await reader.cancel();return reply({error:'too large'},413);}chunks.push(value);}
       const raw=new Uint8Array(size);let offset=0;for(const chunk of chunks){raw.set(chunk,offset);offset+=chunk.length;}
       try{body=JSON.parse(new TextDecoder().decode(raw));}catch{return reply({error:'invalid JSON'},400);}
     }
@@ -84,13 +94,34 @@ export class BotState extends DurableObject {
     const action=new URL(request.url).pathname.slice(1),body=await request.json(),now=Date.now();
     let s=this.state();s.bot=request.headers.get('X-Bot')||s.bot;
     if(!this.state().bot)this.persist(s);
+    if(action==='migration'){
+      if(body.operation==='freeze'){
+        s.frozen=true;this.persist(s);await this.ctx.storage.deleteAlarm();
+        if(this.controller.processing)await this.controller.processing;
+        s=this.state();s.frozen=true;this.persist(s);await this.ctx.storage.deleteAlarm();
+        return reply({frozen:true});
+      }
+      if(body.operation==='export'){
+        if(!s.frozen)return reply({error:'freeze required'},409);
+        return reply(exportState(this.sql,s.bot));
+      }
+      if(body.operation==='import'){
+        try{this.ctx.storage.transactionSync(()=>importState(this.sql,s.bot,body.snapshot));return reply({imported:true});}
+        catch{return reply({error:'invalid snapshot or nonempty destination'},409);}
+      }
+      if(body.operation==='resume'){
+        s.frozen=false;this.persist(s);await this.schedule();this.ctx.waitUntil(this.controller.process());return reply({frozen:false});
+      }
+      return reply({error:'unknown migration operation'},400);
+    }
+    if(s.frozen&& !['status','audit','index'].includes(action))return reply({error:'migration in progress'},503);
     if(action==='prepare'||action==='activate'){
       try{return reply(await this.controller[action]());}catch(error){return reply({error:error instanceof BotError?error.message:'Controller initialization failed'},409);}
     }
     if(action==='audit')return reply({controller:this.controller.summary(),jobs:this.controller.jobs().map(j=>({id:j.id,state:j.state,run_id:j.run_id,dispatch_at:j.dispatch_at,expires:j.expires,file_id:j.file_id,etag:j.etag})),outputs:this.controller.jobs().filter(j=>j.files?.length).length});
     if(action==='index')return this.controller.mode()==='cloudflare'?this.controller.index(body.capability,body.name):new Response('Chưa chuyển Index Link.',{status:503});
     if(this.controller.mode()==='cloudflare'){
-      if(action==='status')return reply({leader:'cloudflare',epoch:s.epoch,initialized:true,pending:this.pending().length,...this.controller.summary()});
+      if(action==='status')return reply({leader:'cloudflare',epoch:s.epoch,initialized:true,frozen:!!s.frozen,pending:this.pending().length,...this.controller.summary()});
       if(['tick','save','release'].includes(action))return reply({granted:false,leader:'cloudflare',retired:true});
       if(action==='result'&&body.result){try{await this.controller.result(body.id,body.result,body.run_id);await this.controller.schedule();return reply({accepted:true});}catch(error){return reply({error:error instanceof BotError?error.message:'Invalid callback'},400);}}
     }
@@ -149,6 +180,7 @@ export class BotState extends DurableObject {
     try{await fetch(config.fallback_url+'/wake',{method:'POST',headers:{Authorization:'Bearer '+config.host_key},signal:AbortSignal.timeout(5000)});}catch{}
   }
   async alarm(){
+    if(this.state().frozen)return;
     if(this.controller.mode()==='cloudflare'){await this.controller.process();return;}
     const s=this.state(),now=Date.now();
     if(s.cleanupAt&&s.cleanupAt<=now&&s.lastCleanup+300000<=now){

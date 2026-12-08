@@ -1,11 +1,14 @@
 {
   "$schema":"./node_modules/wrangler/config-schema.json",
   "name":"telegram-bot-failover",
+  "account_id":"2db6bfee846e9f5986f14c1342da3160",
   "main":"src/index.mjs",
   "compatibility_date":"2026-08-01",
   "workers_dev":true,
+  "preview_urls":false,
+  "vars":{"PUBLIC_URL":"https://telegram-bot-failover.der-templates.workers.dev","LEGACY_PAYLOAD_ORIGIN":"https://telegram-payload-bot.nothingsvn-payload.workers.dev"},
   "durable_objects":{"bindings":[{"name":"BOT_STATE","class_name":"BotState"}]},
   "migrations":[{"tag":"v1","new_sqlite_classes":["BotState"]}],
   "observability":{"enabled":true},
-  "secrets":{"required":["BOTS_CONFIG","ONEDRIVE_CREDENTIALS","PAYLOAD_CREDENTIALS"]}
+  "secrets":{"required":["BOTS_CONFIG","ONEDRIVE_CREDENTIALS"]}
 }
