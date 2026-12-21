@@ -109,15 +109,23 @@ test('scan sends one final reply, paginates that reply and checks the owner',asy
  await webhook(callback(34,123));await waitFor(()=>edits().length===1);
  const next=JSON.parse(edits().at(-1).body);assert.equal(next.message_id,901);assert.ok(!next.text.includes('\npartition_0 —'));assert.ok(next.text.includes('Trang 2/'));assert.ok(next.text.length<=4000);
  assert.equal(calls.filter(c=>c.url.endsWith('/sendMessage')).length,2);
+ await webhook(update('/extract '+input.job_id+' sp',35));
+ await waitFor(()=>calls.some(c=>c.url.endsWith('/extract.yml/dispatches')));
+ const extraction=JSON.parse(calls.find(c=>c.url.endsWith('/extract.yml/dispatches')).body).inputs;
+ const request=await unseal(credentials.token,extraction.job_payload,extraction.job_id);
+ assert.equal(request.partitions,'sp');
+ assert.equal(request.url,result.url);
 });
-test('fw selection is preserved through encrypted workflow dispatch',async t=>{
- const {webhook,calls}=await setup(t);
- await webhook(update('/extract https://example.org/rom.zip fw',42));
- await waitFor(()=>calls.some(c=>c.url.endsWith('/dispatches')));
- const input=JSON.parse(calls.find(c=>c.url.endsWith('/dispatches')).body).inputs;
- const job=await unseal(credentials.token,input.job_payload,input.job_id);
- assert.equal(job.partitions,'fw');
-});
+for (const mode of ['fw','sp']) {
+ test(`${mode} selection is preserved through encrypted workflow dispatch`,async t=>{
+  const {webhook,calls}=await setup(t);
+  await webhook(update('/extract https://example.org/rom.zip '+mode,42));
+  await waitFor(()=>calls.some(c=>c.url.endsWith('/dispatches')));
+  const input=JSON.parse(calls.find(c=>c.url.endsWith('/dispatches')).body).inputs;
+  const job=await unseal(credentials.token,input.job_payload,input.job_id);
+  assert.equal(job.partitions,mode);
+ });
+}
 
 test('successful extraction sends its final download reply to the original user command',async t=>{
  const {api,webhook,calls}=await setup(t);await webhook(update('/extract https://example.org/rom.zip boot',41));
